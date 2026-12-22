@@ -17,6 +17,23 @@ tuiles que swisstopo, donc les fonds de plan officiels se superposent exactement
     distance en X et altitude en Y) et **DXF 3D** (points et ligne en coordonnées LV95)
 - **Vue 3D** du nuage (1,5 million de points) avec le plan de coupe
 
+## Projet maison BF 1608
+
+Données issues du projet QGIS `Maison_BF1608.qgz` (`outils/projet.py`) :
+- sur la carte : bien-fonds 1608, zones ZV / ZL / ZRFD, zone constructible, emprise du bâtiment projeté
+  (clic = attributs), bâtiments existants ;
+- dans les coupes : coupe du bâtiment 3D (murs, toiture, dalles, fenêtres, sous-sol en option) et ligne du
+  terrain projeté (terrassement), aussi dans les exports SVG, PNG et DXF (un calque par élément) ;
+- dans la vue 3D : maquette du bâtiment et surface du terrain projeté, superposables au nuage drone.
+
+### Calage altimétrique du nuage drone
+Les altitudes du nuage drone d'origine étaient environ 130 m trop basses et le modèle penchait
+(≈ 9 % vers l'est, 2 % vers le nord), un défaut classique sans points d'appui au sol.
+Le nuage a été recalé sur le terrain swisstopo du projet par un plan ajusté hors bâtiments
+(`outils/calage_altimetrique.py`) : dZ = 130.570 + 0.0931·(E−2575030) + 0.0225·(N−1201115),
+écart-type résiduel 15 cm. Pour le prochain vol, quelques points d'appui mesurés au GNSS
+supprimeront ce besoin.
+
 ## Mise en ligne sur GitHub Pages
 
 Le dossier contient environ 1 700 fichiers (≈ 125 Mo) ; l'envoi par le site web de GitHub est limité
@@ -50,7 +67,8 @@ data/mns/{z}/{x}/{y}.webp                    tuiles du MNS ombré
 data/mns.bin                                 grille d'altitude 5 cm (curseur)
 data/pts/{col}_{ligne}.bin                   points par carré de 4 m (outil de coupe)
 data/nuage3d.bin                             sous-échantillon pour la 3D
-data/lidar.json                              métadonnées
+data/lidar.json                              métadonnées (dont la correction altimétrique)
+data/projet/                                 projet maison BF 1608 (plan, bâtiment 3D, terrain projeté)
 outils/                                      scripts Python pour régénérer les données
 ```
 
@@ -60,7 +78,9 @@ outils/                                      scripts Python pour régénérer le
 pip install laspy rasterio numpy opencv-python-headless pillow
 cd outils
 python ortho.py mon_orthophoto.tif ../data/ortho
-python lidar.py mon_nuage.las ../data
+python calage_altimetrique.py mon_nuage.las terrain_projete.tif maison_BF1608.gpkg   # affiche a,b,c
+python lidar.py mon_nuage.las ../data a,b,c
+python projet.py maison_BF1608.gpkg terrain_projete.tif ../data/projet
 ```
 
 L'orthophoto et le LAS doivent être en EPSG:2056. Supprimer `data/ortho`, `data/mns` et `data/pts`

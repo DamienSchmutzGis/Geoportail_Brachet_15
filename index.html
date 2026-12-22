@@ -12,7 +12,7 @@
   <div class="brand"><span class="dot"></span>Géoportail <b>Villa Sugiez</b></div>
   <div class="hdr-right">
     <span id="coords">E — · N —</span>
-    <span id="alti">Z —</span>
+    <span id="alti">Z —</span><span id="altiP"></span>
     <button id="btn3d" class="btn ghost">Vue 3D</button>
   </div>
 </header>
@@ -39,6 +39,16 @@
     </div>
   </section>
 
+  <section id="secProjet">
+    <h2>Projet maison BF 1608</h2>
+    <label class="check"><input type="checkbox" data-plan="bien_fonds" checked> <i class="sw" style="border-color:#c2410c"></i> Bien-fonds 1608</label>
+    <label class="check"><input type="checkbox" data-plan="zone_village,zone_zl,zone_zrfd"> <i class="sw" style="background:linear-gradient(90deg,#8d5a99 33%,#2f8f5b 33% 66%,#b38b2e 66%)"></i> Zones ZV · ZL · ZRFD</label>
+    <label class="check"><input type="checkbox" data-plan="zone_constructible" checked> <i class="sw dash" style="border-color:#e5b636"></i> Zone constructible</label>
+    <label class="check"><input type="checkbox" data-plan="emprise_batiment" checked> <i class="sw" style="background:#0f766e99;border-color:#0f766e"></i> Bâtiment projeté</label>
+    <label class="check"><input type="checkbox" data-plan="batiments_existants"> <i class="sw" style="background:#5b647040;border-color:#5b6470"></i> Bâtiments existants</label>
+    <div id="projInfo" class="info"></div>
+  </section>
+
   <section>
     <h2>Coupe</h2>
     <p class="hint" id="cutHint">Clique sur la carte pour placer les sommets de l'axe, double-clic pour terminer.</p>
@@ -53,7 +63,8 @@
   </section>
 
   <section class="foot">
-    <p>Orthophoto et nuage de points : levé drone · LV95 (EPSG:2056) · altitudes LN02.</p>
+    <p>Orthophoto et nuage de points : levé drone · LV95 (EPSG:2056) · altitudes LN02, recalées sur le terrain swisstopo du projet (écart-type 15 cm).</p>
+    <p>Projet : maison BF 1608 (QGIS).</p>
     <p>Fonds : © <a href="https://www.swisstopo.admin.ch" target="_blank" rel="noopener">swisstopo</a></p>
   </section>
 </aside>
@@ -81,6 +92,9 @@
           <option value="min">Ligne : dessous (min)</option>
           <option value="none">Sans ligne</option>
         </select>
+        <label class="chk"><input type="checkbox" id="showBat" checked> Projet</label>
+        <label class="chk"><input type="checkbox" id="showSS"> Sous-sol</label>
+        <label class="chk"><input type="checkbox" id="showTer" checked> Terrain projeté</label>
         <span class="sep"></span>
         <button class="btn small" data-exp="csv">CSV</button>
         <button class="btn small" data-exp="png">PNG</button>
@@ -90,13 +104,19 @@
         <button class="btn small ghost" id="profClose" title="Fermer">✕</button>
       </div>
     </div>
-    <div class="prof-canvas"><canvas id="profCanvas"></canvas><div id="profCursor"></div></div>
+    <div class="prof-canvas"><canvas id="profCanvas"></canvas><div id="profCursor"></div><div id="profLegend" class="prof-legend"></div></div>
   </div>
 </main>
 
 <div id="viewer3d" class="hidden">
   <div class="v3d-bar">
     <strong>Nuage de points 3D</strong> <span id="v3dInfo"></span>
+    <span class="v3d-opts">
+      <label><input type="checkbox" id="v3dNuage" checked> Nuage drone</label>
+      <label><input type="checkbox" id="v3dBat" checked> Bâtiment projeté</label>
+      <label><input type="checkbox" id="v3dSS"> Sous-sol</label>
+      <label><input type="checkbox" id="v3dTer"> Terrain projeté</label>
+    </span>
     <label>Taille <input type="range" id="ptSize" min="1" max="12" value="4"></label>
     <button class="btn small ghost" id="v3dClose">✕ Fermer</button>
   </div>

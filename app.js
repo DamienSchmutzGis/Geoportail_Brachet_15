@@ -48,7 +48,7 @@ const bind = (chk, rng, lyr) => {
 bind('lyrOrtho', 'opOrtho', ortho); bind('lyrMns', 'opMns', mns);
 
 // ---------- Métadonnées LiDAR ----------
-const geo = window.geo = { meta: null, cut: null, dsm: null };
+const geo = window.geo = { meta: null, cut: null, dsm: null, map, toLL };
 fetch('data/lidar.json').then(r => r.json()).then(meta => {
   geo.meta = meta;
   const [x0, y0, x1, y1] = meta.bounds;
@@ -73,7 +73,53 @@ map.on('mousemove', e => {
   document.getElementById('coords').textContent = `E ${fmt(x)} · N ${fmt(y)}`;
   const z = zAt(x, y);
   document.getElementById('alti').textContent = z == null ? 'Z —' : `Z ${fmt(z)} m`;
+  const zp = terAt(x, y);
+  document.getElementById('altiP').textContent = zp == null ? '' : `terrain projeté ${fmt(zp)} m`;
 });
+
+// ---------- Projet maison BF 1608 ----------
+const planLayers = {};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+fetch('data/projet/projet.json').then(r => r.json()).then(async pj => {
+  const [plan, bat, terBuf] = await Promise.all([
+    fetch('data/projet/' + pj.fichiers.plan).then(r => r.json()),
+    fetch('data/projet/' + pj.fichiers.batiment).then(r => r.json()),
+    fetch('data/projet/' + pj.fichiers.terrain).then(r => r.arrayBuffer())]);
+  geo.projet = { plan, bat, ter: pj.terrain, terGrid: new Float32Array(terBuf) };
+  const NOMS = { surface_m2: ['Surface', 'm²'], largeur_m: ['Largeur', 'm'], longueur_m: ['Longueur', 'm'],
+    alt_rez: ['Altitude rez', 'm'], h_totale: ['Hauteur totale', 'm'], h_gouttiere: ['Hauteur gouttière', 'm'],
+    pente_deg: ['Pente toiture', '°'], hauteur_indicative: ['Hauteur indicative', 'm'], egid: ['EGID', ''] };
+  for (const [couche, st] of Object.entries(plan.styles)) {
+    planLayers[couche] = L.geoJSON({ type: 'FeatureCollection', features: plan.features.filter(f => f.properties.couche === couche) }, {
+      coordsToLatLng: c => toLL(c[0], c[1]),
+      style: { color: st.color, weight: st.weight, fill: st.fill !== false, fillColor: st.color,
+               fillOpacity: st.fillOpacity ?? 0, dashArray: st.dash || null },
+      onEachFeature: (f, l) => {
+        const p = f.properties, rows = Object.entries(p).filter(([k]) => NOMS[k])
+          .map(([k, v]) => `${NOMS[k][0]} : ${typeof v === 'number' && k !== 'egid' ? fmt(v, k === 'pente_deg' ? 0 : 1) : esc(v)} ${NOMS[k][1]}`);
+        l.bindPopup(`<b>${esc(p.nom || p.libelle)}</b>${rows.join('<br>')}`);
+      } });
+  }
+  document.querySelectorAll('[data-plan]').forEach(chk => {
+    const ids = chk.dataset.plan.split(',');
+    const sync = () => ids.forEach(id => planLayers[id] && (chk.checked ? planLayers[id].addTo(map) : map.removeLayer(planLayers[id])));
+    chk.addEventListener('change', sync); sync();
+  });
+  const e = bat.emprise;
+  document.getElementById('projInfo').innerHTML =
+    `Bâtiment ${fmt(e.longueur_m, 1)} × ${fmt(e.largeur_m, 1)} m · ${fmt(e.surface_m2, 1)} m²<br>` +
+    `Rez ${fmt(e.alt_rez)} m · hauteur ${fmt(e.h_totale, 1)} m · toit ${fmt(e.pente_deg, 0)}°`;
+  if (profile) { buildProjectSection(); resetView(); drawProfile(); }
+  window.dispatchEvent(new Event('projetready'));
+});
+function terAt(x, y) {   // interpolation bilinéaire du terrain projeté (centres de cellules)
+  const P = geo.projet; if (!P) return null;
+  const t = P.ter, u = (x - t.left) / t.cell - 0.5, v = (t.top - y) / t.cell - 0.5;
+  const c = Math.floor(u), r = Math.floor(v);
+  if (c < 0 || r < 0 || c >= t.width - 1 || r >= t.height - 1) return null;
+  const fx = u - c, fy = v - r, g = P.terGrid, w = t.width, i = r * w + c;
+  return (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + w] * (1 - fx) + g[i + w + 1] * fx) * fy;
+}
 
 // ---------- Tracé de l'axe de coupe ----------
 let drawing = false, verts = [], axisLayer = L.layerGroup().addTo(map), tmpLine = null;
@@ -214,6 +260,7 @@ async function computeCut() {
   profile.n = profile.d.length;
   let zl = Infinity, zh = -Infinity; for (const v of profile.z) { if (v < zl) zl = v; if (v > zh) zh = v; }
   profile.zl = zl; profile.zh = zh;
+  buildProjectSection();
   info.innerHTML = `Longueur ${fmt(cum)} m · couloir ${fmt(w)} m<br>${profile.n.toLocaleString('fr-CH')} points extraits`;
   document.getElementById('profStats').textContent = profile.n
     ? `L = ${fmt(cum)} m · Z ${fmt(zl)} – ${fmt(zh)} m · ${profile.n.toLocaleString('fr-CH')} pts` : 'aucun point dans le couloir';
@@ -228,6 +275,76 @@ function along(d) {
     return [s.ax + s.ux * (d - s.cum), s.ay + s.uy * (d - s.cum)];
   const s = profile.segs[profile.segs.length - 1]; return [s.ax + s.ux * s.len, s.ay + s.uy * s.len];
 }
+
+// ---------- Coupe du projet (bâtiment 3D + terrain projeté) ----------
+const SEC_COL = { bat_murs: '#30363b', bat_toiture: '#9a3b26', bat_dalle_rez: '#6b7378', bat_dalle_etage: '#6b7378',
+  bat_dalle_combles: '#6b7378', bat_pieds_droits_combles: '#8b7f66', bat_cadres_fenetres: '#3b4045',
+  bat_vitrages: '#3a8fc0', bat_porte_entree: '#5a3d2b', bat_sous_sol_option: '#55626b' };
+const TER_COL = '#8a6d1f';
+const showBat = document.getElementById('showBat'), showSS = document.getElementById('showSS'), showTer = document.getElementById('showTer');
+function buildProjectSection() {
+  if (!profile) return;
+  profile.proj = null;
+  const P = geo.projet;
+  if (P) {
+    const [E0, N0] = P.bat.origine, elements = [];
+    for (const el of P.bat.elements) {
+      const segsOut = [], T = el.tri;
+      for (let k = 0; k < T.length; k += 9) {
+        const vx = [T[k] + E0, T[k + 3] + E0, T[k + 6] + E0], vy = [T[k + 1] + N0, T[k + 4] + N0, T[k + 7] + N0], vz = [T[k + 2], T[k + 5], T[k + 8]];
+        for (const s of profile.segs) {
+          const o = [0, 1, 2].map(i => -(vx[i] - s.ax) * s.uy + (vy[i] - s.ay) * s.ux);
+          if ((o[0] > 0 && o[1] > 0 && o[2] > 0) || (o[0] < 0 && o[1] < 0 && o[2] < 0)) continue;
+          const t = [0, 1, 2].map(i => (vx[i] - s.ax) * s.ux + (vy[i] - s.ay) * s.uy), hit = [];
+          for (const [i, j] of [[0, 1], [1, 2], [2, 0]]) {
+            if (o[i] === 0) hit.push([t[i], vz[i]]);
+            if ((o[i] < 0 && o[j] > 0) || (o[i] > 0 && o[j] < 0)) {
+              const f = o[i] / (o[i] - o[j]); hit.push([t[i] + (t[j] - t[i]) * f, vz[i] + (vz[j] - vz[i]) * f]);
+            }
+          }
+          if (hit.length < 2) continue;
+          let [a, b] = hit; if (a[0] > b[0]) [a, b] = [b, a];
+          if (b[0] < 0 || a[0] > s.len || (b[0] - a[0] < 1e-6 && Math.abs(b[1] - a[1]) < 1e-6)) continue;
+          const clip = (p, q, tt) => [tt, p[1] + (q[1] - p[1]) * ((tt - p[0]) / ((q[0] - p[0]) || 1))];
+          if (a[0] < 0) a = clip(a, b, 0); if (b[0] > s.len) b = clip(a, b, s.len);
+          segsOut.push([s.cum + a[0], a[1], s.cum + b[0], b[1]]);
+        }
+      }
+      if (segsOut.length) elements.push({ id: el.id, nom: el.nom, col: SEC_COL[el.id] || '#333', segs: segsOut });
+    }
+    const ter = []; let cur = [];
+    const step = Math.max(0.05, profile.length / 1500);
+    for (let d = 0; d <= profile.length + 1e-9; d += step) {
+      const z = terAt(...along(Math.min(d, profile.length)));
+      if (z == null) { if (cur.length > 1) ter.push(cur); cur = []; } else cur.push([Math.min(d, profile.length), z]);
+    }
+    if (cur.length > 1) ter.push(cur);
+    profile.proj = { elements, ter };
+  }
+  updateRange(); updateLegend();
+}
+const projElems = () => !profile?.proj || !showBat.checked ? [] :
+  profile.proj.elements.filter(e => e.id !== 'bat_sous_sol_option' || showSS.checked);
+const projTer = () => profile?.proj && showTer.checked ? profile.proj.ter : [];
+function updateRange() {
+  let zl = profile.n ? profile.zl : Infinity, zh = profile.n ? profile.zh : -Infinity;
+  for (const e of projElems()) for (const s of e.segs) { zl = Math.min(zl, s[1], s[3]); zh = Math.max(zh, s[1], s[3]); }
+  for (const l of projTer()) for (const p of l) { zl = Math.min(zl, p[1]); zh = Math.max(zh, p[1]); }
+  if (!isFinite(zl)) { zl = 0; zh = 1; }
+  profile.zlv = zl; profile.zhv = zh;
+}
+function updateLegend() {
+  const el = document.getElementById('profLegend'), items = [];
+  if (profile?.n) items.push(['#c2410c', 'Nuage drone (existant)']);
+  const seen = new Set();
+  for (const e of projElems()) {
+    const nom = e.id.startsWith('bat_dalle') ? 'Dalles' : e.nom;
+    if (!seen.has(nom)) { seen.add(nom); items.push([SEC_COL[e.id], nom]); } }
+  if (projTer().length) items.push([TER_COL, 'Terrain projeté', true]);
+  el.innerHTML = items.map(([c, t, dash]) => `<div><i style="border-color:${c};${dash ? 'border-top-style:dashed' : ''}"></i>${t}</div>`).join('');
+  el.style.display = items.length > 1 ? 'block' : 'none';
+}
+[showBat, showSS, showTer].forEach(c => c.addEventListener('change', () => { if (profile) { updateRange(); updateLegend(); drawProfile(); } }));
 
 // ---------- Ligne d'enveloppe ----------
 function envelope(mode) {
@@ -260,15 +377,15 @@ let view = null;   // {cd, cz, kx, ky}
 const PAD = { l: 64, r: 18, t: 16, b: 36 };
 
 function resetView(W, H) {
-  if (!profile?.n) { view = null; return; }
+  if (!profile || (!profile.n && !projElems().length && !projTer().length)) { view = null; return; }
   W = W || cv.clientWidth; H = H || cv.clientHeight;
   const pw = W - PAD.l - PAD.r, ph = H - PAD.t - PAD.b;
-  const dr = Math.max(profile.length, 0.5), zr = Math.max(profile.zh - profile.zl, 0.5);
+  const dr = Math.max(profile.length, 0.5), zr = Math.max(profile.zhv - profile.zlv, 0.5);
   const sm = ui.scale.value;
   let kx, ky;
   if (sm === 'fit') { kx = pw / (dr * 1.02); ky = ph / (zr * 1.1); }
   else { const ve = +sm; kx = Math.min(pw / (dr * 1.02), ph / (zr * 1.1 * ve)); ky = kx * ve; }
-  view = { cd: profile.length / 2, cz: (profile.zl + profile.zh) / 2, kx, ky };
+  view = { cd: profile.length / 2, cz: (profile.zlv + profile.zhv) / 2, kx, ky };
 }
 function niceStep(range, target) {
   const raw = range / target, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
@@ -338,6 +455,17 @@ function render(ctx, W, H, v, opts = {}) {
   for (const line of envelope(ui.env.value)) {
     ctx.beginPath(); line.forEach(([d, z], k) => k ? ctx.lineTo(Lo.sx(d), Lo.sy(z)) : ctx.moveTo(Lo.sx(d), Lo.sy(z))); ctx.stroke();
   }
+  // terrain projeté et coupe du bâtiment projeté
+  ctx.strokeStyle = TER_COL; ctx.lineWidth = 1.6; ctx.setLineDash([7, 4]);
+  for (const line of projTer()) {
+    ctx.beginPath(); line.forEach(([d, z], k) => k ? ctx.lineTo(Lo.sx(d), Lo.sy(z)) : ctx.moveTo(Lo.sx(d), Lo.sy(z))); ctx.stroke();
+  }
+  ctx.setLineDash([]); ctx.lineWidth = 1.7; ctx.lineCap = 'round';
+  for (const e of projElems()) {
+    ctx.strokeStyle = e.col; ctx.beginPath();
+    for (const s of e.segs) { ctx.moveTo(Lo.sx(s[0]), Lo.sy(s[1])); ctx.lineTo(Lo.sx(s[2]), Lo.sy(s[3])); }
+    ctx.stroke();
+  }
   // sommets intermédiaires de l'axe
   ctx.setLineDash([4, 4]); ctx.strokeStyle = '#9aa39d'; ctx.lineWidth = 1;
   profile?.segs.slice(1).forEach(sg => { const x = Lo.sx(sg.cum); ctx.beginPath(); ctx.moveTo(x, PAD.t); ctx.lineTo(x, PAD.t + Lo.ph); ctx.stroke(); });
@@ -355,7 +483,9 @@ function drawProfile() {
   if (rafPending) return; rafPending = true;
   requestAnimationFrame(() => {
     rafPending = false;
-    if (!profile || !view) return;
+    if (!profile) return;
+    if (!view) resetView();
+    if (!view) return;
     const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
     if (!W || !H) return;
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
@@ -462,6 +592,10 @@ const exporters = {
     o.push(...seen.values());
     for (const line of envelope(ui.env.value))
       o.push(`<polyline fill="none" stroke="#c2410c" stroke-width="1.6" points="${line.map(([d, z]) => Lo.sx(d).toFixed(1) + ',' + Lo.sy(z).toFixed(1)).join(' ')}"/>`);
+    for (const line of projTer())
+      o.push(`<polyline fill="none" stroke="${TER_COL}" stroke-width="1.6" stroke-dasharray="7 4" points="${line.map(([d, z]) => Lo.sx(d).toFixed(1) + ',' + Lo.sy(z).toFixed(1)).join(' ')}"/>`);
+    for (const e of projElems())
+      o.push(`<path fill="none" stroke="${e.col}" stroke-width="1.7" stroke-linecap="round" d="${e.segs.map(s => `M${Lo.sx(s[0]).toFixed(1)} ${Lo.sy(s[1]).toFixed(1)}L${Lo.sx(s[2]).toFixed(1)} ${Lo.sy(s[3]).toFixed(1)}`).join('')}"/>`);
     o.push('</g>', `<rect x="${PAD.l}" y="${PAD.t}" width="${Lo.pw}" height="${Lo.ph}" fill="none" stroke="#1d2320"/>`,
       `<text x="${PAD.l + Lo.pw / 2}" y="${H - 4}" text-anchor="middle">Distance depuis A [m]</text>`,
       `<text transform="translate(14 ${PAD.t + Lo.ph / 2}) rotate(-90)" text-anchor="middle">Altitude [m]</text>`, '</svg>');
@@ -471,6 +605,8 @@ const exporters = {
   dxf3d() { download(`coupe_3D_${stamp()}.dxf`, dxf(true), 'application/dxf'); },
 };
 
+const layerName = id => 'PROJET_' + id.replace(/^bat_/, '').toUpperCase();
+const dxfCol = id => ({ bat_toiture: '1', bat_vitrages: '5', bat_porte_entree: '30', bat_cadres_fenetres: '250' }[id] || '7');
 // DXF R12 ASCII (lisible par AutoCAD, QGIS, LibreCAD, BricsCAD…)
 function dxf(is3d) {
   const o = ['0', 'SECTION', '2', 'ENTITIES'], f = v => v.toFixed(4);
@@ -487,11 +623,16 @@ function dxf(is3d) {
     for (let i = 0; i < profile.n; i++) pt('COUPE_POINTS', profile.x[i], profile.y[i], profile.z[i], '8');
     poly('COUPE_AXE', profile.axis.map(p => [p[0], p[1], 0]), '1', false);
     for (const l of env) poly('COUPE_LIGNE', l.map(([d, z]) => [...along(d), z]), '1', true);
+    for (const l of projTer()) poly('TERRAIN_PROJETE', l.map(([d, z]) => [...along(d), z]), '42', true);
+    for (const e of projElems()) for (const s of e.segs)
+      line(layerName(e.id), [...along(s[0]), s[1]], [...along(s[2]), s[3]], dxfCol(e.id));
   } else {
     // repère : distance horizontale = X, altitude = Y (échelle 1:1, en mètres)
     for (let i = 0; i < profile.n; i++) pt('PROFIL_POINTS', profile.d[i], profile.z[i], 0, '8');
     for (const l of env) poly('PROFIL_LIGNE', l, '1', false);
-    const z0 = Math.floor(profile.zl), z1 = Math.ceil(profile.zh), L_ = profile.length;
+    for (const l of projTer()) poly('TERRAIN_PROJETE', l, '42', false);
+    for (const e of projElems()) for (const s of e.segs) line(layerName(e.id), [s[0], s[1]], [s[2], s[3]], dxfCol(e.id));
+    const z0 = Math.floor(profile.zlv), z1 = Math.ceil(profile.zhv), L_ = profile.length;
     for (let z = z0; z <= z1; z++) { line('PROFIL_CADRE', [0, z], [L_, z], '9'); text('PROFIL_CADRE', -1.6, z - 0.1, 0.2, z.toFixed(0), '7'); }
     for (let d = 0; d <= L_ + 1e-6; d += (L_ > 40 ? 5 : 1)) { line('PROFIL_CADRE', [d, z0], [d, z0 - 0.3], '7'); text('PROFIL_CADRE', d - 0.1, z0 - 0.7, 0.2, d.toFixed(0), '7'); }
     line('PROFIL_CADRE', [0, z0], [L_, z0], '7');
@@ -501,5 +642,5 @@ function dxf(is3d) {
   o.push('0', 'ENDSEC', '0', 'EOF');
   return o.join('\r\n');
 }
-document.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => { if (profile?.n) exporters[b.dataset.exp](); });
+document.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => { if (profile && view) exporters[b.dataset.exp](); });
 })();
